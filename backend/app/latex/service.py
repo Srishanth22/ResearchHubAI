@@ -68,10 +68,12 @@ async def compile_latex(source: str, timeout: int = 30) -> dict:
         with open(tex_path, "w") as f:
             f.write(source)
 
+        pdflatex_cmd = shutil.which("pdflatex") or "/Library/TeX/texbin/pdflatex"
+        
         # Run pdflatex twice (for references/toc)
         for pass_num in range(2):
             proc = await asyncio.create_subprocess_exec(
-                "pdflatex",
+                pdflatex_cmd,
                 "-interaction=nonstopmode",
                 "-halt-on-error",
                 "-output-directory", tmpdir,

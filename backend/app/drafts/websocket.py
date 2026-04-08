@@ -28,16 +28,13 @@ class CollaborationManager:
         self.rooms: Dict[str, Set[WebSocket]] = {}
         self.user_info: Dict[str, Dict[str, dict]] = {}  # draft_id -> {conn_id: user_info}
 
-    async def connect(self, draft_id: str, websocket: WebSocket, user: dict):
+    async def connect(self, draft_id: str, websocket: WebSocket, user: dict, conn_id: str):
         """Add a user to the collaboration room."""
-        await websocket.accept()
-
         if draft_id not in self.rooms:
             self.rooms[draft_id] = set()
             self.user_info[draft_id] = {}
 
         self.rooms[draft_id].add(websocket)
-        conn_id = str(id(websocket))
         self.user_info[draft_id][conn_id] = {
             "user_id": user.get("id", ""),
             "full_name": user.get("full_name", "Anonymous"),
@@ -55,10 +52,13 @@ class CollaborationManager:
         }, exclude=websocket)
 
         # Send current state to new user
-        await websocket.send_json({
-            "type": "init",
-            "active_users": list(self.user_info[draft_id].values()),
-        })
+        try:
+            await websocket.send_json({
+                "type": "init",
+                "active_users": list(self.user_info[draft_id].values()),
+            })
+        except Exception:
+            pass
 
         return conn_id
 
@@ -112,7 +112,7 @@ class CollaborationManager:
 manager = CollaborationManager()
 
 
-async def _debounced_save(draft_id: str, content: str, delay: float = 2.0):
+async def _debounced_save(draft_id: str, content: str, delay: float = 2.0, format: str = "markdown"):
     """Save draft content with debouncing."""
     await asyncio.sleep(delay)
     db = get_db()
@@ -120,7 +120,7 @@ async def _debounced_save(draft_id: str, content: str, delay: float = 2.0):
         await db.drafts.update_one(
             {"_id": ObjectId(draft_id)},
             {"$set": {
-                "content_markdown": content,
+                f"content_{format}": content,
                 "updated_at": utc_now(),
             }},
         )
@@ -128,16 +128,19 @@ async def _debounced_save(draft_id: str, content: str, delay: float = 2.0):
         print(f"Auto-save failed for draft {draft_id}: {e}")
 
 
-def schedule_save(draft_id: str, content: str):
+def schedule_save(draft_id: str, content: str, format: str = "markdown"):
     """Schedule a debounced save, cancelling any existing timer."""
-    if draft_id in save_timers:
-        save_timers[draft_id].cancel()
-    save_timers[draft_id] = asyncio.create_task(_debounced_save(draft_id, content))
+    timer_id = f"{draft_id}_{format}"
+    if timer_id in save_timers:
+        save_timers[timer_id].cancel()
+    save_timers[timer_id] = asyncio.create_task(_debounced_save(draft_id, content, format=format))
 
 
 @router.websocket("/ws/drafts/{draft_id}")
 async def draft_collaboration(websocket: WebSocket, draft_id: str):
     """WebSocket endpoint for real-time draft collaboration."""
+    await websocket.accept()
+
     # Simple auth via query param (token)
     token = websocket.query_params.get("token", "")
     user = None
@@ -145,31 +148,41 @@ async def draft_collaboration(websocket: WebSocket, draft_id: str):
     if token:
         try:
             from app.auth.dependencies import decode_token
-            user = decode_token(token)
-        except Exception:
-            pass
+            payload = decode_token(token)
+            if payload and "sub" in payload:
+                db = get_db()
+                from bson import ObjectId
+                db_user = await db.users.find_one({"_id": ObjectId(payload["sub"])})
+                if db_user:
+                    user = {
+                        "id": str(db_user["_id"]),
+                        "full_name": db_user.get("full_name", "Anonymous"),
+                        "email": db_user.get("email", "")
+                    }
+        except Exception as e:
+            print(f"WebSocket auth error: {e}")
 
     if not user:
         await websocket.close(code=4001, reason="Authentication required")
         return
 
-    conn_id = await manager.connect(draft_id, websocket, user)
+    conn_id = str(id(websocket))
 
-    # Send the current document content
-    db = get_db()
     try:
+        await manager.connect(draft_id, websocket, user, conn_id)
+
+        # Send the current document content
+        db = get_db()
         draft = await db.drafts.find_one({"_id": ObjectId(draft_id)})
         if draft:
             await websocket.send_json({
                 "type": "document",
-                "content": draft.get("content_markdown", ""),
+                "content_markdown": draft.get("content_markdown", ""),
+                "content_latex": draft.get("content_latex", ""),
                 "title": draft.get("title", ""),
                 "version": draft.get("version", 1),
             })
-    except Exception as e:
-        print(f"Failed to load draft {draft_id}: {e}")
 
-    try:
         while True:
             data = await websocket.receive_json()
             msg_type = data.get("type", "")
@@ -177,12 +190,14 @@ async def draft_collaboration(websocket: WebSocket, draft_id: str):
             if msg_type == "operation":
                 # Client sent a text operation (insert/delete)
                 content = data.get("content", "")
+                format = data.get("format", "markdown")
                 # Auto-save with debouncing
-                schedule_save(draft_id, content)
+                schedule_save(draft_id, content, format=format)
                 # Broadcast to all other clients
                 await manager.broadcast(draft_id, {
                     "type": "operation",
                     "content": content,
+                    "format": format,
                     "user_id": user.get("id", ""),
                     "version": data.get("version", 0),
                 }, exclude=websocket)
@@ -193,6 +208,7 @@ async def draft_collaboration(websocket: WebSocket, draft_id: str):
                 if conn_info:
                     conn_info["cursor"] = data.get("position")
                     conn_info["selection"] = data.get("selection")
+                    conn_info["format"] = data.get("format", "markdown")
 
                 await manager.broadcast(draft_id, {
                     "type": "cursor",
@@ -201,6 +217,7 @@ async def draft_collaboration(websocket: WebSocket, draft_id: str):
                     "color": conn_info.get("color", "#FF6B6B") if conn_info else "#FF6B6B",
                     "position": data.get("position"),
                     "selection": data.get("selection"),
+                    "format": data.get("format", "markdown"),
                 }, exclude=websocket)
 
             elif msg_type == "title_update":
@@ -222,11 +239,12 @@ async def draft_collaboration(websocket: WebSocket, draft_id: str):
             elif msg_type == "save":
                 # Force save
                 content = data.get("content", "")
+                format = data.get("format", "markdown")
                 try:
                     await db.drafts.update_one(
                         {"_id": ObjectId(draft_id)},
                         {"$set": {
-                            "content_markdown": content,
+                            f"content_{format}": content,
                             "updated_at": utc_now(),
                         }},
                     )
@@ -241,8 +259,11 @@ async def draft_collaboration(websocket: WebSocket, draft_id: str):
     finally:
         user_info = manager.disconnect(draft_id, websocket, conn_id)
         if user_info:
-            await manager.broadcast(draft_id, {
-                "type": "user_leave",
-                "user": user_info,
-                "active_users": manager.get_active_users(draft_id),
-            })
+            try:
+                await manager.broadcast(draft_id, {
+                    "type": "user_leave",
+                    "user": user_info,
+                    "active_users": manager.get_active_users(draft_id),
+                })
+            except Exception:
+                pass

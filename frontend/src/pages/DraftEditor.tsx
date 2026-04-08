@@ -56,6 +56,7 @@ interface CursorOverlay {
     full_name: string;
     color: string;
     position: { line: number; ch: number };
+    format: string;
 }
 
 export function DraftEditor() {
@@ -66,8 +67,19 @@ export function DraftEditor() {
     const { user } = useAuth();
     const navigate = useNavigate();
 
+    const [editorMode, setEditorMode] = useState<EditorMode>("markdown");
     const [title, setTitle] = useState("");
-    const [content, setContent] = useState("");
+    const [contentMarkdown, setContentMarkdown] = useState("");
+    const [contentLatex, setContentLatex] = useState("");
+
+    const content = editorMode === "markdown" ? contentMarkdown : contentLatex;
+    const setContent = (newContent: string) => {
+        if (editorMode === "markdown") {
+            setContentMarkdown(newContent);
+        } else {
+            setContentLatex(newContent);
+        }
+    };
     const [saving, setSaving] = useState(false);
     const [saved, setSaved] = useState(true);
     const [connected, setConnected] = useState(false);
@@ -79,16 +91,15 @@ export function DraftEditor() {
     const [showPreview, setShowPreview] = useState(false);
     const [ghostText, setGhostText] = useState("");
     const [ghostCursorPos, setGhostCursorPos] = useState(0);
-    const [editorMode, setEditorMode] = useState<EditorMode>("markdown");
     const [compiling, setCompiling] = useState(false);
     const [pdfUrl, setPdfUrl] = useState<string | null>(null);
     const [compileErrors, setCompileErrors] = useState<string[]>([]);
 
     const wsRef = useRef<WebSocket | null>(null);
     const editorRef = useRef<HTMLTextAreaElement | null>(null);
-    const saveTimerRef = useRef<NodeJS.Timeout | null>(null);
+    const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const isRemoteUpdate = useRef(false);
-    const ghostTimerRef = useRef<NodeJS.Timeout | null>(null);
+    const ghostTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const abortRef = useRef<AbortController | null>(null);
 
     // Load draft initially
@@ -99,7 +110,8 @@ export function DraftEditor() {
             try {
                 const res = await api.get(`/drafts/${draftId}`);
                 setTitle(res.data.title || "");
-                setContent(res.data.content_markdown || "");
+                setContentMarkdown(res.data.content_markdown || "");
+                setContentLatex(res.data.content_latex || "");
             } catch {
                 toast.error("Failed to load draft");
             } finally {
@@ -133,9 +145,10 @@ export function DraftEditor() {
                         break;
 
                     case "document":
-                        if (data.content !== undefined) {
+                        if (data.content_markdown !== undefined || data.content_latex !== undefined) {
                             isRemoteUpdate.current = true;
-                            setContent(data.content);
+                            if (data.content_markdown !== undefined) setContentMarkdown(data.content_markdown);
+                            if (data.content_latex !== undefined) setContentLatex(data.content_latex);
                             if (data.title) setTitle(data.title);
                             setTimeout(() => {
                                 isRemoteUpdate.current = false;
@@ -144,32 +157,34 @@ export function DraftEditor() {
                         break;
 
                     case "operation":
-                        if (data.user_id !== user?.id) {
-                            isRemoteUpdate.current = true;
-                            setContent(data.content);
-                            setTimeout(() => {
-                                isRemoteUpdate.current = false;
-                            }, 50);
+                        // The backend uses exclude=websocket so we don't need to filter user_id
+                        isRemoteUpdate.current = true;
+                        if (data.format === "markdown") {
+                            setContentMarkdown(data.content);
+                        } else {
+                            setContentLatex(data.content);
                         }
+                        setTimeout(() => {
+                            isRemoteUpdate.current = false;
+                        }, 50);
                         break;
 
                     case "cursor":
-                        if (data.user_id !== user?.id) {
-                            setRemoteCursors((prev) => {
-                                const filtered = prev.filter(
-                                    (c) => c.user_id !== data.user_id
-                                );
-                                if (data.position) {
-                                    filtered.push({
-                                        user_id: data.user_id,
-                                        full_name: data.full_name,
-                                        color: data.color,
-                                        position: data.position,
-                                    });
-                                }
-                                return filtered;
-                            });
-                        }
+                        setRemoteCursors((prev) => {
+                            const filtered = prev.filter(
+                                (c) => c.user_id !== data.user_id
+                            );
+                            if (data.position) {
+                                filtered.push({
+                                    user_id: data.user_id,
+                                    full_name: data.full_name,
+                                    color: data.color,
+                                    position: data.position,
+                                    format: data.format,
+                                });
+                            }
+                            return filtered;
+                        });
                         break;
 
                     case "user_join":
@@ -185,9 +200,7 @@ export function DraftEditor() {
                         break;
 
                     case "title_update":
-                        if (data.user_id !== user?.id) {
-                            setTitle(data.title);
-                        }
+                        setTitle(data.title);
                         break;
 
                     case "saved":
@@ -232,6 +245,7 @@ export function DraftEditor() {
                     JSON.stringify({
                         type: "operation",
                         content: newContent,
+                        format: editorMode,
                         version: Date.now(),
                     })
                 );
@@ -246,7 +260,7 @@ export function DraftEditor() {
                 }, 2500);
             }
         },
-        []
+        [editorMode]
     );
 
     // --- Inline AI ghost text ---
@@ -352,13 +366,14 @@ export function DraftEditor() {
         if (!editor || wsRef.current?.readyState !== WebSocket.OPEN) return;
 
         const pos = editor.selectionStart;
-        const lines = content.substring(0, pos).split("\n");
+        const lines = editor.value.substring(0, pos).split("\n");
         const line = lines.length - 1;
         const ch = lines[lines.length - 1].length;
 
         wsRef.current.send(
             JSON.stringify({
                 type: "cursor",
+                format: editorMode,
                 position: { line, ch },
                 selection: editor.selectionStart !== editor.selectionEnd
                     ? {
@@ -398,7 +413,7 @@ export function DraftEditor() {
 
     // --- LaTeX Compilation ---
     const compileLatex = async () => {
-        if (!content.trim()) {
+        if (!contentLatex.trim()) {
             toast.info("Write some LaTeX content first");
             return;
         }
@@ -407,7 +422,7 @@ export function DraftEditor() {
         setPdfUrl(null);
 
         try {
-            const res = await api.post("/latex/compile", { source: content });
+            const res = await api.post("/latex/compile", { source: contentLatex });
             if (res.data.success) {
                 // Convert base64 to blob URL
                 const binaryStr = atob(res.data.pdf_base64);
@@ -558,13 +573,19 @@ export function DraftEditor() {
                 <div className="flex items-center bg-muted rounded-md p-0.5 mr-2">
                     <button
                         className={`px-2 py-1 text-xs rounded-sm transition-colors ${editorMode === "markdown" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
-                        onClick={() => setEditorMode("markdown")}
+                        onClick={() => {
+                            setEditorMode("markdown");
+                            setShowPreview(true);
+                        }}
                     >
                         Markdown
                     </button>
                     <button
                         className={`px-2 py-1 text-xs rounded-sm transition-colors ${editorMode === "latex" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
-                        onClick={() => setEditorMode("latex")}
+                        onClick={() => {
+                            setEditorMode("latex");
+                            setShowPreview(true);
+                        }}
                     >
                         LaTeX
                     </button>
@@ -783,12 +804,14 @@ Your content here...
                     )}
 
                     {/* Remote cursor overlays */}
-                    {remoteCursors.map((cursor) => (
+                    {remoteCursors
+                        .filter((cursor) => cursor.format === editorMode)
+                        .map((cursor) => (
                         <div
                             key={cursor.user_id}
                             className="absolute pointer-events-none z-10"
                             style={{
-                                top: `${24 + cursor.position.line * 21}px`,
+                                top: `${24 + cursor.position.line * 22.75}px`,
                                 left: `${32 + cursor.position.ch * 8.4}px`,
                             }}
                         >
@@ -816,7 +839,7 @@ Your content here...
                                         remarkPlugins={[remarkGfm, remarkMath]}
                                         rehypePlugins={[rehypeKatex, rehypeHighlight]}
                                     >
-                                        {content}
+                                        {contentMarkdown}
                                     </ReactMarkdown>
                                 ) : (
                                     <p className="text-muted-foreground italic">Start writing to see preview...</p>

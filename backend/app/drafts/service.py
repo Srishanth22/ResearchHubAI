@@ -16,6 +16,7 @@ async def create_draft(workspace_id: str, title: str, content: str, author_id: s
         "workspace_id": workspace_id,
         "title": title,
         "content_markdown": content,
+        "content_latex": "",
         "author_id": author_id,
         "author_name": author_name,
         "version": 1,
@@ -46,13 +47,15 @@ async def list_drafts(workspace_id: str) -> List[dict]:
     return drafts
 
 
-async def update_draft(draft_id: str, title: str = None, content: str = None, chunk_ids: list = None) -> Optional[dict]:
+async def update_draft(draft_id: str, title: str = None, content: str = None, chunk_ids: list = None, content_latex: str = None) -> Optional[dict]:
     db = get_db()
     update = {"$set": {"updated_at": utc_now()}}
     if title is not None:
         update["$set"]["title"] = title
     if content is not None:
         update["$set"]["content_markdown"] = content
+    if content_latex is not None:
+        update["$set"]["content_latex"] = content_latex
     if chunk_ids is not None:
         update["$set"]["referenced_chunk_ids"] = chunk_ids
 
@@ -106,6 +109,7 @@ async def create_snapshot(draft_id: str, author_id: str, author_name: str) -> Op
         "author_name": author_name,
         "title": draft.get("title", ""),
         "content_markdown": draft.get("content_markdown", ""),
+        "content_latex": draft.get("content_latex", ""),
         "diff_summary": diff_summary,
         "workspace_id": draft.get("workspace_id", ""),
         "created_at": utc_now(),
@@ -168,6 +172,7 @@ async def rollback_to_version(draft_id: str, version_id: str) -> Optional[dict]:
             "$set": {
                 "title": version.get("title", ""),
                 "content_markdown": version.get("content_markdown", ""),
+                "content_latex": version.get("content_latex", ""),
                 "updated_at": utc_now(),
             }
         },
