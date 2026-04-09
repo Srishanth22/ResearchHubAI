@@ -23,6 +23,7 @@ import {
   FileText,
   Users,
   Clock,
+  Wand2,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -34,6 +35,7 @@ export function DraftsPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [creating, setCreating] = useState(false);
+  const [merging, setMerging] = useState(false);
 
   const loadDrafts = useCallback(async () => {
     if (!workspaceId) return;
@@ -84,6 +86,22 @@ export function DraftsPage() {
     }
   };
 
+  const mergeDrafts = async () => {
+    if (!workspaceId) return;
+    setMerging(true);
+    try {
+      toast.info("Merging drafts using AI... this may take a moment.");
+      const res = await api.post("/drafts/ai/merge", { workspace_id: workspaceId });
+      if (res.data.error) throw new Error(res.data.error);
+      toast.success("Merged successfully into a new draft!");
+      navigate(`/workspace/${workspaceId}/drafts/${res.data.draft_id}`);
+    } catch (e: any) {
+      toast.error(e.message || "Failed to merge drafts");
+    } finally {
+      setMerging(false);
+    }
+  };
+
   const openDraft = (draft: Draft) => {
     navigate(`/workspace/${workspaceId}/drafts/${draft.id}`);
   };
@@ -97,10 +115,23 @@ export function DraftsPage() {
             Write and collaborate on research documents in real-time
           </p>
         </div>
-        <Button onClick={() => setShowCreate(true)}>
-          <Plus className="w-4 h-4 mr-2" />
-          New Draft
-        </Button>
+        <div className="flex gap-2">
+          <Button variant="secondary" onClick={mergeDrafts} disabled={merging || drafts.length < 2}>
+            {merging ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Wand2 className="w-4 h-4 mr-2 text-primary" />}
+            Merge to Full Paper
+          </Button>
+          <Button onClick={() => setShowCreate(true)}>
+            <Plus className="w-4 h-4 mr-2" />
+            New Draft
+          </Button>
+        </div>
+      </div>
+
+      <div className="bg-primary/5 border border-primary/20 rounded-lg p-3 mb-6 flex items-start gap-2">
+        <span className="text-xl leading-none">💡</span>
+        <p className="text-sm text-primary/80">
+          <strong>Tip:</strong> Arrange your drafts properly to generate a complete research paper with one click.
+        </p>
       </div>
 
       {loading ? (

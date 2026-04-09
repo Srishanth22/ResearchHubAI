@@ -22,6 +22,10 @@ class ImproveRequest(BaseModel):
     instruction: Optional[str] = None
 
 
+class MergeRequest(BaseModel):
+    workspace_id: str
+
+
 class CiteRequest(BaseModel):
     text: str
     workspace_id: str
@@ -167,3 +171,72 @@ Continue writing from exactly where the text before cursor ends:"""
             yield ""
 
     return StreamingResponse(stream(), media_type="text/plain")
+
+
+@router.post("/merge")
+async def merge_drafts(
+    req: MergeRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Merge all drafts in a workspace into a single cohesive paper."""
+    from app.drafts.service import list_drafts, create_draft, update_draft
+    provider = await get_llm_provider("ollama")
+
+    drafts = await list_drafts(req.workspace_id)
+    if not drafts:
+        return {"error": "No drafts found to merge."}
+
+    combined = ""
+    for d in drafts:
+        # Ignore already merged papers to prevent recursive bloat
+        if d.get("title") == "Merged Research Paper":
+            continue
+        combined += f"\n--- Draft: {d.get('title', 'Untitled')} ---\n"
+        combined += f"{d.get('content_markdown', '')}\n"
+
+    system_prompt = (
+        "You are an expert academic research writer and LaTeX specialist.\n"
+        "Your task is to merge multiple draft contents into a single, well-structured research paper.\n"
+        "STRICT RULES:\n"
+        "- Use ONLY the provided draft content.\n"
+        "- Do NOT hallucinate or invent new data.\n"
+        "- Maintain logical flow and coherence.\n"
+        "- Remove duplicate or repeated information.\n"
+        "- Preserve citations if present (e.g., [[CITE:chunk_id]]).\n"
+        "- Improve clarity, grammar, and academic tone.\n"
+        "- If drafts are not well structured, intelligently organize them into proper sections.\n\n"
+        "OUTPUT REQUIREMENTS:\n"
+        "You MUST generate TWO outputs in EXACTLY this format:\n"
+        "===== MARKDOWN =====\n"
+        "<complete paper in markdown>\n"
+        "===== LATEX =====\n"
+        "<complete paper in latex>\n"
+    )
+
+    prompt = f"Merge the following drafts into a complete research paper.\nDRAFTS:\n{combined}"
+
+    try:
+        result = await provider.generate(prompt, system_prompt=system_prompt)
+        
+        parts = result.split("===== LATEX =====")
+        markdown_part = parts[0].replace("===== MARKDOWN =====", "").strip()
+        latex_part = parts[1].strip() if len(parts) > 1 else ""
+
+        if not markdown_part:
+            markdown_part = result
+
+        # Create new draft mapped to the merged output
+        new_draft = await create_draft(
+            workspace_id=req.workspace_id,
+            title="Merged Research Paper",
+            content=markdown_part,
+            author_id=current_user["id"],
+            author_name=current_user["full_name"],
+        )
+        
+        if latex_part and new_draft:
+            new_draft = await update_draft(new_draft["id"], content_latex=latex_part)
+
+        return {"draft_id": new_draft["id"] if new_draft else None}
+    except Exception as e:
+        return {"error": str(e)}

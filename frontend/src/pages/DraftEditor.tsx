@@ -4,7 +4,6 @@ import { useAuth } from "@/contexts/AuthContext";
 import api from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
 import {
     ArrowLeft,
     Bold,
@@ -33,6 +32,8 @@ import {
     Play,
     Download,
     AlertTriangle,
+    Mic,
+    MicOff,
 } from "lucide-react";
 import { toast } from "sonner";
 import ReactMarkdown from "react-markdown";
@@ -73,13 +74,13 @@ export function DraftEditor() {
     const [contentLatex, setContentLatex] = useState("");
 
     const content = editorMode === "markdown" ? contentMarkdown : contentLatex;
-    const setContent = (newContent: string) => {
+    const setContent = useCallback((newContent: string) => {
         if (editorMode === "markdown") {
             setContentMarkdown(newContent);
         } else {
             setContentLatex(newContent);
         }
-    };
+    }, [editorMode]);
     const [saving, setSaving] = useState(false);
     const [saved, setSaved] = useState(true);
     const [connected, setConnected] = useState(false);
@@ -101,6 +102,10 @@ export function DraftEditor() {
     const isRemoteUpdate = useRef(false);
     const ghostTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const abortRef = useRef<AbortController | null>(null);
+
+    // Voice to text
+    const [isListening, setIsListening] = useState(false);
+    const recognitionRef = useRef<any>(null);
 
     // Load draft initially
     useEffect(() => {
@@ -361,7 +366,7 @@ export function DraftEditor() {
     };
 
     // Send cursor position
-    const handleCursorChange = () => {
+    const handleCursorChange = useCallback(() => {
         const editor = editorRef.current;
         if (!editor || wsRef.current?.readyState !== WebSocket.OPEN) return;
 
@@ -383,7 +388,88 @@ export function DraftEditor() {
                     : null,
             })
         );
-    };
+    }, [editorMode]);
+
+    // Voice to text engine
+    useEffect(() => {
+        if (!isListening) {
+            recognitionRef.current?.stop();
+            return;
+        }
+
+        const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+        if (!SpeechRecognition) {
+            toast.error("Browser does not support Speech Recognition. Try Chrome/Edge.", { id: "no-speech" });
+            setIsListening(false);
+            return;
+        }
+
+        const recognition = new SpeechRecognition();
+        recognition.continuous = true;
+        recognition.interimResults = true;
+        recognition.lang = "en-US";
+
+        recognition.onresult = (event: any) => {
+            let interimTranscript = "";
+            let finalTranscript = "";
+
+            for (let i = event.resultIndex; i < event.results.length; ++i) {
+                if (event.results[i].isFinal) {
+                    finalTranscript += event.results[i][0].transcript;
+                } else {
+                    interimTranscript += event.results[i][0].transcript;
+                }
+            }
+
+            if (interimTranscript && editorRef.current) {
+                setGhostCursorPos(editorRef.current.selectionStart);
+                setGhostText(interimTranscript + "...");
+            }
+
+            if (finalTranscript && editorRef.current) {
+                setGhostText(""); // Clear ghost text when final
+                
+                const start = editorRef.current.selectionStart;
+                const end = editorRef.current.selectionEnd;
+                const currentVal = editorRef.current.value;
+                const insertText = finalTranscript + " ";
+                const newContent = currentVal.substring(0, start) + insertText + currentVal.substring(end);
+                
+                setContent(newContent);
+                sendOperation(newContent);
+
+                setTimeout(() => {
+                    if (editorRef.current) {
+                        const newPos = start + insertText.length;
+                        editorRef.current.setSelectionRange(newPos, newPos);
+                        editorRef.current.focus();
+                        handleCursorChange();
+                    }
+                }, 10);
+            }
+        };
+
+        recognition.onerror = (event: any) => {
+            if (event.error !== 'no-speech') {
+                setIsListening(false);
+                toast.error("Speech recognition error: " + event.error);
+            }
+        };
+
+        recognition.onend = () => {
+            if (isListening) {
+                try { recognition.start(); } catch {}
+            }
+        };
+
+        recognitionRef.current = recognition;
+        try { recognition.start(); } catch {}
+
+        return () => {
+            recognition.onend = null;
+            recognition.stop();
+        };
+    }, [isListening, setContent, sendOperation, handleCursorChange]);
 
     // Insert text at cursor
     const insertAtCursor = (before: string, after: string = "") => {
@@ -717,6 +803,20 @@ export function DraftEditor() {
                         <Sparkles className="w-3 h-3" />
                     )}
                     AI Suggest
+                </Button>
+
+                {/* Voice to Text Button */}
+                <Button
+                    variant={isListening ? "destructive" : "outline"}
+                    size="sm"
+                    className={`h-7 gap-1.5 text-xs ${isListening ? 'animate-pulse' : ''}`}
+                    onClick={() => {
+                        if (!isListening) toast.success("Listening... Speak clearly.");
+                        setIsListening(!isListening);
+                    }}
+                >
+                    {isListening ? <MicOff className="w-3 h-3" /> : <Mic className="w-3 h-3" />}
+                    {isListening ? "Listening..." : "Dictate"}
                 </Button>
 
                 {/* Preview Toggle */}

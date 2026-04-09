@@ -27,14 +27,31 @@ Remember to cite every claim using [[CITE:chunk_id]].
 
 Question: {question}"""
 
-COMPARE_TEMPLATE = """Compare and contrast the approaches described in the provided research documents. Address:
+COMPARE_TEMPLATE = """You are an expert research assistant specialized in comparing academic papers.
 
-1. **Similarities**: Common themes, methods, or findings
-2. **Differences**: Contrasting approaches, results, or conclusions
-3. **Strengths & Weaknesses**: Relative advantages of each approach
-4. **Synthesis**: An integrated perspective
+Your task is to analyze multiple research papers using ONLY the provided context chunks.
 
-Remember to cite every claim using [[CITE:chunk_id]].
+STRICT RULES:
+- Do NOT hallucinate or assume missing data.
+- Use only the provided chunks.
+- If a value is not available, write "Not specified".
+- Always attach citations using [[CITE:chunk_id]].
+- Be structured, concise, and factual.
+- Prefer tabular comparison.
+
+OUTPUT REQUIREMENTS:
+1. Generate a structured comparison table with columns as papers.
+2. Extract key attributes:
+   - Method / Model
+   - Dataset(s)
+   - Accuracy / Metrics
+   - Objective / Problem
+   - Key Contribution
+3. After the table, generate:
+   - Pros & Cons for each paper
+   - Final comparison summary (highlight which is best for real-world use vs experimentation)
+
+Remember to meticulously cite every claim using [[CITE:chunk_id]]. If information is missing, write "Not specified".
 
 Question: {question}"""
 

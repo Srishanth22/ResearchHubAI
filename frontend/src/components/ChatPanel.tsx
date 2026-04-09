@@ -17,6 +17,8 @@ import {
   Check,
   X,
   Filter,
+  Mic,
+  MicOff,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -41,6 +43,69 @@ export function ChatPanel({ workspaceId, papers, onClose }: ChatPanelProps) {
   const [showPaperFilter, setShowPaperFilter] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  // Voice to text
+  const [isListening, setIsListening] = useState(false);
+  const recognitionRef = useRef<any>(null);
+
+  // Voice to text engine
+  useEffect(() => {
+    if (!isListening) {
+      recognitionRef.current?.stop();
+      return;
+    }
+
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      toast.error("Browser does not support Speech Recognition.");
+      setIsListening(false);
+      return;
+    }
+
+    const recognition = new SpeechRecognition();
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.lang = "en-US";
+    
+    // Capture base text
+    const baseInput = inputRef.current?.value || "";
+
+    recognition.onresult = (event: any) => {
+      let interimTranscript = "";
+      let finalTranscript = "";
+
+      for (let i = event.resultIndex; i < event.results.length; ++i) {
+        if (event.results[i].isFinal) {
+          finalTranscript += event.results[i][0].transcript;
+        } else {
+          interimTranscript += event.results[i][0].transcript;
+        }
+      }
+      
+      const newText = baseInput + (baseInput && !baseInput.endsWith(' ') ? ' ' : '') + finalTranscript + interimTranscript;
+      setInput(newText);
+    };
+
+    recognition.onerror = (event: any) => {
+      if (event.error !== 'no-speech') {
+        setIsListening(false);
+      }
+    };
+
+    recognition.onend = () => {
+      if (isListening) {
+        try { recognition.start(); } catch {}
+      }
+    };
+
+    recognitionRef.current = recognition;
+    try { recognition.start(); } catch {}
+
+    return () => {
+      recognition.onend = null;
+      recognition.stop();
+    };
+  }, [isListening]);
 
   // Load chat history
   useEffect(() => {
@@ -353,6 +418,19 @@ export function ChatPanel({ workspaceId, papers, onClose }: ChatPanelProps) {
             rows={1}
             disabled={isStreaming}
           />
+          <Button
+            onClick={() => setIsListening(!isListening)}
+            variant={isListening ? "destructive" : "outline"}
+            size="icon"
+            className={cn("shrink-0 h-9 w-9", isListening && "animate-pulse")}
+            disabled={isStreaming}
+          >
+            {isListening ? (
+              <MicOff className="w-3.5 h-3.5" />
+            ) : (
+              <Mic className="w-3.5 h-3.5" />
+            )}
+          </Button>
           <Button
             onClick={sendMessage}
             disabled={!input.trim() || isStreaming}
